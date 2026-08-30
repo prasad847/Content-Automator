@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlalchemy.orm import sessionmaker
 from models import engine, Job, Transcript, ContentItem, Connection, Log
 
@@ -429,17 +429,71 @@ def get_connection(platform):
     return connection
 
 
-def save_connection(platform, page_id, access_token):
-    """Create or update the saved connection for a platform."""
+def save_connection(platform, page_id, access_token, refresh_token=None,
+                    expires_in=None, account_name=None):
+    """Create or update the saved connection for a platform.
+
+    expires_in is the seconds-from-now lifetime OAuth providers return; it's stored as
+    an absolute timestamp so a later check doesn't need to know when the token arrived.
+    Facebook passes neither expiry field (its Page tokens don't expire), so both stay
+    NULL there and connection_status() reports such a connection as simply connected.
+    """
     session = Session()
     connection = session.query(Connection).filter(Connection.platform == platform).first()
+
+    expires_at = datetime.utcnow() + timedelta(seconds=int(expires_in)) if expires_in else None
 
     if connection:
         connection.page_id = page_id
         connection.access_token = access_token
+        # Only overwrite the optional fields when the caller supplied them, so a
+        # re-auth that returns no refresh token doesn't wipe a working one.
+        if refresh_token is not None:
+            connection.refresh_token = refresh_token
+        if expires_at is not None:
+            connection.expires_at = expires_at
+        if account_name is not None:
+            connection.account_name = account_name
     else:
-        connection = Connection(platform=platform, page_id=page_id, access_token=access_token)
+        connection = Connection(
+            platform=platform,
+            page_id=page_id,
+            access_token=access_token,
+            refresh_token=refresh_token,
+            expires_at=expires_at,
+            account_name=account_name,
+        )
         session.add(connection)
 
     session.commit()
     session.close()
+
+
+def delete_connection(platform):
+    """Forget a platform's saved token, so the user can reconnect from scratch."""
+    session = Session()
+    session.query(Connection).filter(Connection.platform == platform).delete()
+    session.commit()
+    session.close()
+
+
+def connection_status(platform):
+    """Summarise a connection for the Connections page.
+
+    Returns a dict with connected / expired / account_name / page_id / expires_at.
+    A connection with no expires_at is treated as non-expiring, which is correct for
+    Facebook Page tokens derived from a long-lived user token.
+    """
+    connection = get_connection(platform)
+    if not connection:
+        return {"connected": False, "expired": False, "account_name": None,
+                "page_id": None, "expires_at": None}
+
+    expired = bool(connection.expires_at and connection.expires_at <= datetime.utcnow())
+    return {
+        "connected": True,
+        "expired": expired,
+        "account_name": connection.account_name,
+        "page_id": connection.page_id,
+        "expires_at": connection.expires_at,
+    }

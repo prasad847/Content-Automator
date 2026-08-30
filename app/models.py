@@ -9,6 +9,12 @@
 # The new `connections` table is picked up automatically the next time
 # `python models.py` is run (init_db uses create_all, which only creates
 # tables that don't exist yet — it never alters existing ones).
+#
+# LinkedIn support added these to an already-existing `connections` table, so they
+# also need the manual migration (run once in pgAdmin):
+# ALTER TABLE connections ADD COLUMN refresh_token TEXT;
+# ALTER TABLE connections ADD COLUMN expires_at TIMESTAMP;
+# ALTER TABLE connections ADD COLUMN account_name VARCHAR;
 
 from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Boolean
 from sqlalchemy.orm import declarative_base, relationship
@@ -87,9 +93,17 @@ class Connection(Base):
     __tablename__ = "connections"
 
     id = Column(Integer, primary_key=True)
-    platform = Column(String, unique=True)  # e.g. "facebook"
+    platform = Column(String, unique=True)  # e.g. "facebook", "linkedin"
+    # For Facebook this is the Page ID; for LinkedIn it's the author URN the post is
+    # attributed to (urn:li:person:... or urn:li:organization:...).
     page_id = Column(String)
     access_token = Column(Text)
+    # Facebook Page tokens derived from a long-lived user token never expire, so these
+    # three stay NULL there. LinkedIn access tokens last ~60 days and only approved
+    # apps get a refresh token, so a LinkedIn connection tracks its own expiry.
+    refresh_token = Column(Text, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    account_name = Column(String, nullable=True)  # display name, shown on Connections
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

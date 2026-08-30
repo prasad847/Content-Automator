@@ -2,7 +2,7 @@ import threading
 import time
 
 from db import get_due_scheduled_items, mark_content_item_failed
-from services.publisher_service import publish_facebook_item
+from services.publisher_service import PUBLISHERS, publish_item
 
 POLL_SECONDS = 30
 
@@ -12,11 +12,11 @@ _lock = threading.Lock()
 
 def _publish_due_items():
     for item in get_due_scheduled_items():
-        if item.content_type != "facebook_post":
+        if item.content_type not in PUBLISHERS:
             # No publisher implemented yet for this platform - leave it scheduled.
             continue
         try:
-            publish_facebook_item(item)
+            publish_item(item)
         except Exception as e:
             mark_content_item_failed(item.id, str(e))
 

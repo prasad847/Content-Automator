@@ -4,8 +4,11 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import streamlit as st
-from db import get_connection
-from services.facebook_service import get_login_url
+
+from db import connection_status, delete_connection
+from services import facebook_service, linkedin_service
+from services.oauth_state import save_state
+from config import OAUTH_SERVER_PORT, LINKEDIN_AUTHOR_MODE
 
 css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "style.css")
 if os.path.exists(css_path):
@@ -13,18 +16,90 @@ if os.path.exists(css_path):
         st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 st.title("Connections")
-
-st.subheader("📘 Facebook")
-
-connection = get_connection("facebook")
-if connection:
-    st.success(f"Connected — Page ID: {connection.page_id}")
-else:
-    st.warning("Not connected.")
-
-st.link_button("Connect Facebook", get_login_url())
 st.caption(
-    "Opens Facebook's login dialog. After you approve, Facebook redirects to the "
-    "OAuth callback server (see routers/facebook.py) which saves the connection. "
-    "Refresh this page afterward to see the updated status."
+    "Connecting an account lets the dashboard publish to it directly. Each Connect button "
+    "opens the platform's login dialog, which redirects back to the local OAuth server."
 )
+
+
+def render_platform(platform, label, icon, service, build_login_url, setup_hint):
+    """One card per platform. They differ only in how the login URL is built, so
+    everything else - status, disconnect, the not-configured warning - is shared."""
+    st.subheader(f"{icon} {label}")
+
+    status = connection_status(platform)
+
+    if not service.is_configured():
+        st.warning(f"{label} credentials are not set yet.")
+        st.caption(setup_hint)
+        st.divider()
+        return
+
+    if status["connected"] and status["expired"]:
+        st.error(
+            f"Connection expired on {status['expires_at']:%b %d, %Y}. "
+            "Reconnect to resume publishing."
+        )
+    elif status["connected"]:
+        name = status["account_name"] or status["page_id"]
+        st.success(f"Connected — {name}")
+        if status["expires_at"]:
+            st.caption(f"Token valid until {status['expires_at']:%b %d, %Y}.")
+    else:
+        st.warning("Not connected.")
+
+    col1, col2 = st.columns([1, 1])
+    with col1:
+        st.link_button(
+            f"Reconnect {label}" if status["connected"] else f"Connect {label}",
+            build_login_url(),
+            use_container_width=True,
+        )
+    with col2:
+        if status["connected"]:
+            if st.button(f"Disconnect {label}", key=f"disconnect_{platform}", use_container_width=True):
+                delete_connection(platform)
+                st.rerun()
+
+    st.caption("After approving, come back here and refresh to see the updated status.")
+    st.divider()
+
+
+def linkedin_login_url():
+    """Mint a state token, persist it for the callback to verify, then build the URL."""
+    state = linkedin_service.generate_state()
+    save_state("linkedin", state)
+    return linkedin_service.get_login_url(state)
+
+
+st.info(
+    f"The OAuth callback server must be running on port {OAUTH_SERVER_PORT} for these "
+    "buttons to work. Start it in a second terminal with `python run_oauth_server.py` "
+    "from the `app` folder."
+)
+
+render_platform(
+    "facebook", "Facebook", "📘", facebook_service,
+    facebook_service.get_login_url,
+    "Add FACEBOOK_APP_ID and FACEBOOK_APP_SECRET to .env, then restart Streamlit.",
+)
+
+render_platform(
+    "linkedin", "LinkedIn", "💼", linkedin_service,
+    linkedin_login_url,
+    "Add LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET to .env, then restart Streamlit. "
+    "Create the app at developer.linkedin.com and add the redirect URL "
+    f"http://localhost:{OAUTH_SERVER_PORT}/linkedin/callback to its Auth tab.",
+)
+
+if LINKEDIN_AUTHOR_MODE == "organization":
+    st.caption(
+        "LINKEDIN_AUTHOR_MODE is set to `organization`, so posts publish to the Company "
+        "Page in LINKEDIN_ORGANIZATION_ID. This needs the Community Management API "
+        "product approved on the LinkedIn app."
+    )
+else:
+    st.caption(
+        "LINKEDIN_AUTHOR_MODE is set to `member`, so posts publish to the personal feed "
+        "of whoever connects. Switch it to `organization` to post as a Company Page."
+    )

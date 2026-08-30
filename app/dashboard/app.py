@@ -21,7 +21,7 @@ from services.content_service import (
 from services.image_service import generate_image
 from services.image_compose_service import compose_hook_on_image
 from services.pdf_service import generate_approved_content_pdf, generate_staged_platform_pdf, TYPE_LABELS
-from services.publisher_service import publish_facebook_item
+from services.publisher_service import PUBLISHERS, publish_item, is_platform_connected
 from services.scheduler_service import start_scheduler
 from db import (
     get_all_jobs, get_transcript_text, get_content_items,
@@ -612,7 +612,9 @@ def render_staged_detail(item, content_type, data):
                         st.rerun()
 
     elif item.stage == "complete":
-        if content_type != "facebook_post":
+        # Publishable platforms get the richer publish-mode preview further down, so the
+        # plain read-only recap is only for types that stop at approve/schedule.
+        if content_type not in PUBLISHERS:
             st.text_area("Final post", value=data.get("text", ""), height=80, disabled=True, key=f"final_text_{item.id}")
             st.text_area("Final hook", value=item.hook_content or "", height=50, disabled=True, key=f"final_hook_{item.id}")
             st.divider()
@@ -676,8 +678,10 @@ def render_staged_detail(item, content_type, data):
         )
         publish_blocked = want_hook_on_image and not item.final_image_path
 
+        platform_label = PLATFORM_META.get(content_type, {}).get("label", "the platform")
+
         if item.final_status == "published":
-            st.success("✅ Successfully published to Facebook.")
+            st.success(f"✅ Successfully published to {platform_label}.")
         elif item.final_status == "scheduled":
             when_str = item.scheduled_at.strftime("%b %d, %Y at %I:%M %p") if item.scheduled_at else "an unset time"
             st.info(f"📅 Approved and scheduled - will publish automatically on {when_str}.")
@@ -696,34 +700,40 @@ def render_staged_detail(item, content_type, data):
 
             pc1, pc2, pc3 = st.columns(3)
             with pc1:
-                if content_type == "facebook_post":
+                # Any content_type with a publisher registered gets a Publish button;
+                # the rest are approve/schedule only.
+                if content_type in PUBLISHERS:
+                    platform_connected = is_platform_connected(content_type)
+                    publish_disabled = publish_blocked or not platform_connected
                     with st.container(key=f"pillbtn-publish-{item.id}"):
-                        if st.button("📘  Approve & Publish to Facebook", key=f"publish_now_{item.id}",
-                                     disabled=publish_blocked, use_container_width=True):
-                            with st.spinner("Publishing to Facebook..."):
+                        if st.button(f"🚀  Approve & Publish to {platform_label}", key=f"publish_now_{item.id}",
+                                     disabled=publish_disabled, use_container_width=True):
+                            with st.spinner(f"Publishing to {platform_label}..."):
                                 approve_final(item.id)
                                 # Hook text is never duplicated as a separate caption - it's either
                                 # burned into the image (hook-on-image mode) or left off entirely.
                                 update_publish_flags(item.id, True, False, bool(publish_image))
                                 # item is the in-memory object loaded before this click; update_publish_flags
                                 # wrote to the DB via its own session, so mirror those flags here too or
-                                # publish_facebook_item would read the stale pre-click values off `item`.
+                                # publish_item would read the stale pre-click values off `item`.
                                 item.publish_include_text = True
                                 item.publish_include_hook = False
                                 item.publish_include_image = bool(publish_image)
                                 item.hook_on_image = want_hook_on_image
                                 try:
-                                    post_url = publish_facebook_item(item)
-                                    st.success("Successfully published to Facebook.")
+                                    post_url = publish_item(item)
+                                    st.success(f"Successfully published to {platform_label}.")
                                     st.markdown(f"[View post]({post_url})")
                                 except Exception as e:
                                     mark_content_item_failed(item.id, str(e))
-                                    st.error("Facebook publishing failed.")
+                                    st.error(f"{platform_label} publishing failed.")
                                     with st.expander("Technical details"):
                                         st.code(str(e))
                             st.rerun()
                     if publish_blocked:
                         st.caption("Generate the hook + image preview above first.")
+                    elif not platform_connected:
+                        st.caption(f"Connect {platform_label} on the Connections page first.")
             with pc2:
                 with st.container(key=f"pillbtn-schedule-{item.id}"):
                     if st.button("✅  Approve & Schedule Date & Time", key=f"schedule_toggle_{item.id}",
@@ -827,8 +837,8 @@ def render_simple_detail(item, content_type, data):
 
     # News Article is the one "simple" type that still gets a schedule step, mirroring the
     # Facebook/LinkedIn/X "Approve & Schedule" workflow - the actual external publish stays
-    # disabled until a News Article integration exists (services/scheduler_service.py already
-    # skips any content_type other than facebook_post when picking up due items).
+    # disabled until a News Article integration exists (services/scheduler_service.py only
+    # picks up due items whose content_type has a publisher registered in PUBLISHERS).
     if content_type == "news_article" and not st.session_state[editing_key] and item.status == "approved":
         st.divider()
         st.markdown("#### Schedule")

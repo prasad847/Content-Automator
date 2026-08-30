@@ -47,3 +47,5 @@ app/processed_files.json
 
 # Generated images
 app/generated_images/
+# OAuth CSRF state (transient, per-machine)
+app/.oauth_state.json

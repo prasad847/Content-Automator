@@ -2,6 +2,17 @@ import requests
 from urllib.parse import urlencode
 from config import FACEBOOK_APP_ID, FACEBOOK_APP_SECRET, REDIRECT_URI, GRAPH_VERSION
 
+
+def is_configured():
+    """True once real credentials are in .env - the Connections page uses this to
+    explain why the Connect button will not work yet instead of failing at Facebook."""
+    return bool(
+        FACEBOOK_APP_ID
+        and FACEBOOK_APP_SECRET
+        and not FACEBOOK_APP_ID.startswith("your_")
+    )
+
+
 def get_login_url():
     params = {
         "client_id": FACEBOOK_APP_ID,
@@ -28,6 +39,29 @@ def get_access_token(code):
     response = requests.get(url, params=params)
 
     return response.json()
+
+
+def exchange_for_long_lived_token(short_lived_token):
+    """Trade the ~1-hour user token from the OAuth code for a ~60-day one.
+
+    This matters because Page tokens inherit the lifetime of the user token they were
+    derived from: fetching Pages with the short-lived token yields Page tokens that
+    stop working within the hour, whereas Page tokens derived from a long-lived user
+    token do not expire at all.
+    """
+    url = f"https://graph.facebook.com/{GRAPH_VERSION}/oauth/access_token"
+
+    params = {
+        "grant_type": "fb_exchange_token",
+        "client_id": FACEBOOK_APP_ID,
+        "client_secret": FACEBOOK_APP_SECRET,
+        "fb_exchange_token": short_lived_token,
+    }
+
+    response = requests.get(url, params=params)
+
+    return response.json()
+
 
 def get_user_profile(access_token):
 
@@ -58,7 +92,7 @@ def get_pages(access_token):
 def publish_post(page_id, page_access_token, message, image_path=None):
 
     if image_path:
-        url = f"https://graph.facebook.com/v23.0/{page_id}/photos"
+        url = f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/photos"
 
         with open(image_path, "rb") as image_file:
             response = requests.post(
@@ -72,7 +106,7 @@ def publish_post(page_id, page_access_token, message, image_path=None):
                 }
             )
     else:
-        url = f"https://graph.facebook.com/v23.0/{page_id}/feed"
+        url = f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/feed"
 
         response = requests.post(
             url,
