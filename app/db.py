@@ -270,6 +270,105 @@ def get_logs(job_id=None):
     return logs
 
 
+# --- Video pipeline (reel_idea, youtube_idea) ---------------------------------
+# script -> video -> caption -> hook -> image (thumbnail) -> complete. The hook and
+# image stages reuse the text-platform helpers below, since a thumbnail is just an
+# image with the hook composited onto it.
+
+def save_script_format(item_id, script_format):
+    """Record which length variant (short/long/full) the script was written for."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.script_format = script_format
+    session.commit()
+    session.close()
+
+
+def approve_script_and_advance(item_id):
+    """Approve the script and move the item into the video upload stage."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.status = "approved"
+    item.stage = "video"
+    session.commit()
+    session.close()
+
+
+def save_video(item_id, video_path):
+    """Attach an uploaded video file. Resets the caption and any final approval, because
+    a different take can change what the caption should say."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.video_path = video_path
+    item.video_status = "draft"
+    item.final_status = "draft"
+    session.commit()
+    session.close()
+
+
+def approve_video_and_advance(item_id):
+    """Approve the uploaded video and move the item into the caption stage."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.video_status = "approved"
+    item.stage = "caption"
+    session.commit()
+    session.close()
+
+
+def save_caption(item_id, caption_text):
+    """Save a freshly generated/regenerated caption in draft status, bumping its version
+    and clearing any final approval since the published text would change."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.caption_content = caption_text
+    item.caption_status = "draft"
+    item.caption_version = (item.caption_version or 0) + 1
+    item.final_status = "draft"
+    session.commit()
+    session.close()
+
+
+def approve_caption_and_advance(item_id):
+    """Approve the caption and move the item into the hook stage, where the thumbnail
+    text is written before the thumbnail image itself is generated."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.caption_status = "approved"
+    item.stage = "hook"
+    session.commit()
+    session.close()
+
+
+def reset_video_item_to_script(item_id):
+    """Send an item back to the script stage, discarding the video, caption, hook and
+    thumbnail. Used when the user wants to reshoot against a different script."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.stage = "script"
+    item.status = "draft"
+    item.video_path = None
+    item.video_status = "draft"
+    item.caption_content = None
+    item.caption_status = "draft"
+    item.caption_version = 0
+    item.hook_content = None
+    item.hook_status = "draft"
+    item.hook_version = 0
+    item.image_path = None
+    item.image_status = "draft"
+    item.image_version = 0
+    item.hook_on_image = False
+    item.final_image_path = None
+    item.final_status = "draft"
+    item.scheduled_at = None
+    item.error_message = None
+    session.commit()
+    session.close()
+
+
+# --- Text platform pipeline ---------------------------------------------------
+
 def approve_post_and_advance(item_id):
     """Approve the post text stage and move the item into the hook stage."""
     session = Session()

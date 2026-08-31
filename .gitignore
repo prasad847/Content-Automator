@@ -49,3 +49,6 @@ app/processed_files.json
 app/generated_images/
 # OAuth CSRF state (transient, per-machine)
 app/.oauth_state.json
+
+# Uploaded videos for the Reels/YouTube pipeline
+app/uploaded_videos/

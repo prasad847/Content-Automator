@@ -84,6 +84,18 @@ class ContentItem(Base):
     publish_include_hook = Column(Boolean, default=False)
     publish_include_image = Column(Boolean, default=False)
 
+    # --- Video pipeline (reel_idea, youtube_idea) ---
+    # These types run a longer flow than the text platforms: script -> video -> caption
+    # -> hook -> thumbnail -> complete. The hook and image stages are the same columns
+    # the text platforms use, because a thumbnail is just an image with the hook text
+    # composited onto it - exactly what final_image_path already holds.
+    script_format = Column(String, nullable=True)  # reel: short | long. youtube: full
+    video_path = Column(Text, nullable=True)  # the file the user shot and uploaded
+    video_status = Column(String, default="draft")  # draft, approved
+    caption_content = Column(Text, nullable=True)  # the post caption, written from the script
+    caption_status = Column(String, default="draft")  # draft, approved
+    caption_version = Column(Integer, default=0)  # bumps each time a caption is (re)generated
+
     created_at = Column(DateTime, default=datetime.utcnow)
 
     job = relationship("Job", back_populates="content_items")

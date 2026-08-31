@@ -14,9 +14,10 @@ st.set_page_config(
 )
 from services.transcription_service import transcribe_audio
 from services.content_service import (
-    regenerate_single_item, generate_hook,
+    regenerate_single_item, generate_hook, generate_video_caption,
     generate_facebook_posts, generate_linkedin_posts, generate_x_posts, generate_threads_posts,
-    generate_news_article, generate_reel_ideas, generate_youtube_ideas
+    generate_news_article, generate_reel_ideas, generate_youtube_ideas,
+    SCRIPT_FORMATS, DEFAULT_SCRIPT_FORMAT
 )
 from services.image_service import generate_image
 from services.image_compose_service import compose_hook_on_image
@@ -32,7 +33,9 @@ from db import (
     save_final_composition, approve_final, approve_and_schedule, cancel_schedule,
     mark_content_item_failed,
     create_job, save_transcript, save_content_items, update_job_status, log_event,
-    reset_and_regenerate_item
+    reset_and_regenerate_item,
+    save_script_format, approve_script_and_advance, save_video, approve_video_and_advance,
+    save_caption, approve_caption_and_advance, reset_video_item_to_script
 )
 
 start_scheduler()
@@ -45,7 +48,20 @@ if os.path.exists(css_path):
 STORAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploaded_audio")
 os.makedirs(STORAGE_DIR, exist_ok=True)
 
+VIDEO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploaded_videos")
+os.makedirs(VIDEO_DIR, exist_ok=True)
+
 STAGED_TYPES = ("facebook_post", "linkedin_post", "x_post", "threads_post")
+
+# Types where the user shoots a video against the generated script, then uploads it and
+# carries on through caption + thumbnail. A longer pipeline than STAGED_TYPES, but it
+# reuses the same hook and image stages at the end.
+VIDEO_TYPES = ("reel_idea", "youtube_idea")
+
+VIDEO_STAGE_STEPS = ["Script", "Video", "Caption", "Hook", "Thumbnail", "Done"]
+VIDEO_STAGE_ORDER = {"script": 0, "video": 1, "caption": 2, "hook": 3, "image": 4, "complete": 5}
+
+VIDEO_UPLOAD_EXTENSIONS = ["mp4", "mov", "m4v", "avi", "mkv", "webm"]
 
 # One generator per platform, keyed by content_type - used both to generate every
 # platform's content on a fresh upload, and to backfill a single platform later for a
@@ -129,14 +145,19 @@ def save_audio_locally(uploaded_file):
     return dest_path
 
 
-def render_stage_tracker(current_stage):
-    """Post -> Hook -> Image -> Done stepper. Same 4 steps as before, just rendered as a
-    connected-line stepper instead of plain columns of emoji text."""
-    stage_order = {"post": 0, "hook": 1, "image": 2, "complete": 3}
+def render_stage_tracker(current_stage, steps=None, stage_order=None):
+    """Connected-line stepper for whichever pipeline the item is on.
+
+    Text platforms run Post -> Hook -> Image -> Done; video platforms run the longer
+    Script -> Video -> Caption -> Hook -> Thumbnail -> Done. Both are driven from the
+    same renderer by passing the step labels and their stage->index mapping.
+    """
+    steps = steps or STAGE_STEPS
+    stage_order = stage_order or {"post": 0, "hook": 1, "image": 2, "complete": 3}
     current_index = stage_order.get(current_stage, 0)
 
     steps_html = []
-    for i, step_name in enumerate(STAGE_STEPS):
+    for i, step_name in enumerate(steps):
         if i < current_index:
             circle, css_class = "✓", "done"
         elif i == current_index:
@@ -410,25 +431,38 @@ def render_tab(content_type, items):
         top_left, top_right = st.columns([5, 1], gap="small")
         with top_left:
             render_download_button(content_type, items)
+        resettable = content_type in STAGED_TYPES + VIDEO_TYPES
         with top_right:
-            if content_type in STAGED_TYPES:
+            if resettable:
                 reset_confirm_key = f"confirm_reset_{selected_item.id}"
                 with st.container(key=f"reset-btn-wrap-{selected_item.id}"):
                     if st.button("🔄 Reset", key=f"reset_btn_{selected_item.id}"):
                         st.session_state[reset_confirm_key] = True
                         st.rerun()
 
-        if content_type in STAGED_TYPES and st.session_state.get(f"confirm_reset_{selected_item.id}"):
-            st.warning(
-                "This discards this post's current text, hook, and image, and generates a "
-                "brand new post in its place. This cannot be undone. Continue?"
-            )
+        if resettable and st.session_state.get(f"confirm_reset_{selected_item.id}"):
+            if content_type in VIDEO_TYPES:
+                st.warning(
+                    "This discards this idea's script, uploaded video, caption, and thumbnail, "
+                    "and generates a brand new idea in its place. This cannot be undone. Continue?"
+                )
+                reset_label = "Yes, reset this idea"
+            else:
+                st.warning(
+                    "This discards this post's current text, hook, and image, and generates a "
+                    "brand new post in its place. This cannot be undone. Continue?"
+                )
+                reset_label = "Yes, reset this post"
+
             rc1, rc2 = st.columns(2)
             with rc1:
-                if st.button("Yes, reset this post", key=f"reset_yes_{selected_item.id}", type="primary",
+                if st.button(reset_label, key=f"reset_yes_{selected_item.id}", type="primary",
                              use_container_width=True):
-                    with st.spinner("Generating a new post..."):
-                        new_content = regenerate_single_item(content_type, transcript_text)
+                    with st.spinner("Generating..."):
+                        new_content = regenerate_single_item(
+                            content_type, transcript_text,
+                            script_format=selected_item.script_format,
+                        )
                         reset_and_regenerate_item(selected_item.id, new_content)
                     st.session_state[f"confirm_reset_{selected_item.id}"] = False
                     st.rerun()
@@ -446,21 +480,28 @@ def render_tab(content_type, items):
                     if is_selected:
                         st.markdown("<span class='tile-selected-marker'></span>", unsafe_allow_html=True)
                     status_kind = "approved" if item.status == "approved" else "draft"
-                    if content_type in STAGED_TYPES and item.stage == "complete":
+                    if content_type in STAGED_TYPES + VIDEO_TYPES and item.stage == "complete":
                         status_kind = "complete"
+                    # Video items are ideas to shoot, not captions to post, so the tile
+                    # is labelled for what it actually is.
+                    tile_noun = "Idea" if content_type in VIDEO_TYPES else "Caption"
                     st.markdown(
-                        f"<span class='post-title'>Caption {item.item_index}</span> {badge(item.status, status_kind)}",
+                        f"<span class='post-title'>{tile_noun} {item.item_index}</span> {badge(item.status, status_kind)}",
                         unsafe_allow_html=True
                     )
                     if content_type in STAGED_TYPES:
                         st.caption(f"Stage: {item.stage}")
+                    elif content_type in VIDEO_TYPES:
+                        st.caption(f"Stage: {video_stage(item)}")
+                        if item.video_path:
+                            st.caption("🎬 video uploaded")
                     if item.scheduled_at:
                         st.caption(f"📅 {item.scheduled_at.strftime('%b %d, %I:%M %p')}")
                     # Invisible button absolutely positioned over the whole card (see
                     # style.css "TILE SELECT OVERLAY") so a click anywhere on the tile
                     # selects it, without a separate visible Select control.
                     with st.container(key=f"tilebtn-wrap-{item.id}"):
-                        if st.button(f"Select Caption {item.item_index}", key=f"pick_{item.id}",
+                        if st.button(f"Select {tile_noun} {item.item_index}", key=f"pick_{item.id}",
                                      use_container_width=True):
                             st.session_state[selection_key] = item.item_index
                             st.rerun()
@@ -469,8 +510,9 @@ def render_tab(content_type, items):
 
         with detail_col:
             with st.container(border=True, key=f"detailcard-{selected_item.id}"):
+                detail_noun = "Idea" if content_type in VIDEO_TYPES else "Caption"
                 st.markdown(
-                    f"<span class='post-title'>Caption {selected_item.item_index}</span> "
+                    f"<span class='post-title'>{detail_noun} {selected_item.item_index}</span> "
                     f"<span class='post-version'>v{selected_item.version}</span>",
                     unsafe_allow_html=True
                 )
@@ -478,6 +520,11 @@ def render_tab(content_type, items):
                     render_stage_tracker(selected_item.stage)
                     st.divider()
                     render_staged_detail(selected_item, content_type, data)
+                elif content_type in VIDEO_TYPES:
+                    render_stage_tracker(video_stage(selected_item),
+                                         VIDEO_STAGE_STEPS, VIDEO_STAGE_ORDER)
+                    st.divider()
+                    render_video_detail(selected_item, content_type, data)
                 else:
                     render_simple_detail(selected_item, content_type, data)
 
@@ -774,6 +821,474 @@ def render_staged_detail(item, content_type, data):
             if item.final_status == "failed" and item.error_message:
                 with st.expander("Last publish error"):
                     st.code(item.error_message)
+
+
+def video_stage(item):
+    """The item's stage on the video pipeline.
+
+    Items generated before the video pipeline existed sit at the column default "post",
+    which has no meaning here - they're treated as being at the start, "script", rather
+    than rewriting historical rows.
+    """
+    return "script" if item.stage in ("post", None) else item.stage
+
+
+def script_headline(content_type, data):
+    """The one-line label above a script: the Reel's hook, or the YouTube title."""
+    if content_type == "youtube_idea":
+        return data.get("title") or data.get("seo_title", "")
+    return data.get("hook", "")
+
+
+def save_video_locally(uploaded_file, item_id):
+    """Store an uploaded video under the item's id, so re-uploading replaces cleanly
+    rather than accumulating files that differ only by the browser's filename."""
+    extension = os.path.splitext(uploaded_file.name)[1].lower() or ".mp4"
+    dest_path = os.path.join(VIDEO_DIR, f"item_{item_id}{extension}")
+    with open(dest_path, "wb") as f:
+        f.write(uploaded_file.getvalue())
+    return dest_path
+
+
+def render_video_detail(item, content_type, data):
+    """Instagram Reels / YouTube: script -> video -> caption -> hook -> thumbnail -> done.
+
+    The user shoots the video themselves between the script and video stages, so the
+    upload step is the hinge the whole pipeline turns on.
+    """
+    stage = video_stage(item)
+    headline = script_headline(content_type, data)
+    headline_label = "Title" if content_type == "youtube_idea" else "Hook"
+    platform_label = PLATFORM_META.get(content_type, {}).get("label", content_type)
+
+    # ---------- 1. Script ----------
+    if stage == "script":
+        formats = SCRIPT_FORMATS.get(content_type, {})
+        current_format = item.script_format or DEFAULT_SCRIPT_FORMAT.get(content_type)
+
+        if len(formats) > 1:
+            format_keys = list(formats)
+            chosen_format = st.radio(
+                "Script length",
+                format_keys,
+                index=format_keys.index(current_format) if current_format in format_keys else 0,
+                format_func=lambda k: formats[k]["label"],
+                horizontal=True,
+                key=f"vid_format_{item.id}",
+            )
+            if chosen_format != current_format:
+                save_script_format(item.id, chosen_format)
+                st.rerun()
+            st.caption(
+                "Changing the length only affects the next regeneration - the script below "
+                "was written for the length it was generated at."
+            )
+        else:
+            chosen_format = current_format
+            only_format = next(iter(formats.values()), None)
+            if only_format:
+                st.caption(f"Script length: {only_format['label']}")
+
+        editing_key = f"editing_script_{item.id}"
+        if editing_key not in st.session_state:
+            st.session_state[editing_key] = False
+
+        if not st.session_state[editing_key]:
+            st.markdown(f"**{headline_label}:** {headline}")
+            st.markdown("**Script:**")
+            st.write(data.get("script", ""))
+
+            word_count = len(data.get("script", "").split())
+            st.caption(f"{word_count} words - roughly {max(1, round(word_count / 150 * 60))}s spoken")
+
+            script_instructions = st.text_area(
+                "Instructions for regeneration (optional)",
+                placeholder="Tell the AI what to change. Example: punchier opening, focus on the "
+                            "second story, less jargon. Leave blank to regenerate as-is.",
+                key=f"vid_script_instr_{item.id}", height=70
+            )
+
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                with st.container(key=f"accept-btn-{item.id}"):
+                    if st.button("Accept Script", key=f"vid_accept_script_{item.id}",
+                                 use_container_width=True):
+                        approve_script_and_advance(item.id)
+                        st.rerun()
+            with c2:
+                with st.container(key=f"regen-btn-{item.id}"):
+                    if st.button("Regenerate", key=f"vid_regen_script_{item.id}",
+                                 use_container_width=True):
+                        with st.spinner("Regenerating script..."):
+                            new_content = regenerate_single_item(
+                                content_type, transcript_text,
+                                previous_text=data.get("script", ""),
+                                instructions=script_instructions or None,
+                                script_format=chosen_format,
+                            )
+                            regenerate_content_item(item.id, new_content)
+                        st.rerun()
+            with c3:
+                if st.button("Edit", key=f"vid_edit_script_{item.id}", use_container_width=True):
+                    st.session_state[editing_key] = True
+                    st.rerun()
+        else:
+            new_headline = st.text_input(headline_label, value=headline, key=f"vid_headline_{item.id}")
+            new_script = st.text_area("Script", value=data.get("script", ""), height=260,
+                                      key=f"vid_scriptarea_{item.id}")
+            edited = ({"title": new_headline, "script": new_script}
+                      if content_type == "youtube_idea"
+                      else {"hook": new_headline, "script": new_script})
+            with st.container(key=f"edit-btn-{item.id}"):
+                if st.button("Save & Accept", key=f"vid_save_script_{item.id}",
+                             use_container_width=True):
+                    update_content_item_text(item.id, edited)
+                    approve_script_and_advance(item.id)
+                    st.session_state[editing_key] = False
+                    st.rerun()
+
+    # ---------- 2. Video upload ----------
+    elif stage == "video":
+        st.markdown(f"**{headline_label}:** {headline}")
+        with st.expander("Approved script - shoot against this", expanded=not item.video_path):
+            st.write(data.get("script", ""))
+
+        st.markdown("#### Upload your video")
+        st.caption(
+            f"Shoot the video yourself using the script above, then upload the file here. "
+            f"Accepted formats: {', '.join(VIDEO_UPLOAD_EXTENSIONS)}."
+        )
+
+        uploaded = st.file_uploader(
+            "Video file", type=VIDEO_UPLOAD_EXTENSIONS,
+            key=f"vid_upload_{item.id}", label_visibility="collapsed"
+        )
+        if uploaded is not None:
+            # Streamlit hands back the same file object on every rerun, so this guards
+            # against rewriting the file (and resetting the caption) on each interaction.
+            upload_marker = f"vid_uploaded_marker_{item.id}"
+            marker = f"{uploaded.name}:{uploaded.size}"
+            if st.session_state.get(upload_marker) != marker:
+                with st.spinner("Saving video..."):
+                    path = save_video_locally(uploaded, item.id)
+                    save_video(item.id, path)
+                st.session_state[upload_marker] = marker
+                st.rerun()
+
+        if item.video_path and os.path.exists(item.video_path):
+            size_mb = os.path.getsize(item.video_path) / (1024 * 1024)
+            st.video(item.video_path)
+            st.caption(f"{os.path.basename(item.video_path)} - {size_mb:.1f} MB")
+
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(key=f"accept-btn-vid-{item.id}"):
+                    if st.button("Accept Video", key=f"vid_accept_video_{item.id}",
+                                 use_container_width=True):
+                        approve_video_and_advance(item.id)
+                        st.rerun()
+            with c2:
+                if st.button("Back to script", key=f"vid_back_script_{item.id}",
+                             use_container_width=True):
+                    reset_video_item_to_script(item.id)
+                    st.session_state.pop(f"vid_uploaded_marker_{item.id}", None)
+                    st.rerun()
+        elif item.video_path:
+            st.error("The saved video file is missing from disk. Upload it again.")
+
+    # ---------- 3. Caption ----------
+    elif stage == "caption":
+        st.markdown(f"**{headline_label}:** {headline}")
+        if item.video_path and os.path.exists(item.video_path):
+            st.video(item.video_path)
+        with st.expander("Script the video was shot from"):
+            st.write(data.get("script", ""))
+        st.divider()
+
+        caption_noun = "description" if content_type == "youtube_idea" else "caption"
+
+        if not item.caption_content:
+            initial_caption_instructions = st.text_area(
+                f"Instructions for the {caption_noun} (optional)",
+                placeholder="Tell the AI what tone or angle you want. Example: keep it casual, "
+                            "lead with the biggest takeaway, no emojis. Leave blank for a default.",
+                key=f"vid_init_caption_instr_{item.id}", height=70
+            )
+            if st.button(f"Generate {caption_noun}", key=f"vid_gen_caption_{item.id}"):
+                with st.spinner(f"Writing {caption_noun}..."):
+                    try:
+                        caption_text = generate_video_caption(
+                            content_type, data.get("script", ""), headline,
+                            instructions=initial_caption_instructions or None,
+                        )
+                        save_caption(item.id, caption_text)
+                    except Exception as e:
+                        st.error(f"Could not write the {caption_noun}. Try again.")
+                        with st.expander("Technical details"):
+                            st.code(str(e))
+                        st.stop()
+                st.rerun()
+        else:
+            st.caption(f"Version {item.caption_version}")
+
+            def regenerate_caption(instructions):
+                with st.spinner(f"Rewriting {caption_noun}..."):
+                    try:
+                        new_caption = generate_video_caption(
+                            content_type, data.get("script", ""), headline,
+                            instructions=instructions or None,
+                            previous_caption=item.caption_content,
+                        )
+                        save_caption(item.id, new_caption)
+                    except Exception as e:
+                        st.error(f"Could not rewrite the {caption_noun}. Try again.")
+                        with st.expander("Technical details"):
+                            st.code(str(e))
+                        st.stop()
+
+            render_accept_regenerate_edit(
+                item_id=f"caption_{item.id}",
+                current_value=item.caption_content,
+                on_save=lambda new_val: save_caption(item.id, new_val),
+                on_regenerate=regenerate_caption,
+                on_accept=lambda: approve_caption_and_advance(item.id),
+                height=200, area_label=caption_noun.capitalize(),
+                show_instructions=True,
+                instructions_placeholder="Tell the AI what you want changed. Example: shorter, "
+                                          "more hashtags, stronger opening line. Leave blank to "
+                                          "regenerate as-is.",
+            )
+
+    # ---------- 4. Thumbnail hook text ----------
+    elif stage == "hook":
+        st.caption("This is the text that will be placed on the thumbnail.")
+        st.text_area(f"Approved {'description' if content_type == 'youtube_idea' else 'caption'}",
+                     value=item.caption_content or "", height=110, disabled=True,
+                     key=f"vid_locked_caption_{item.id}")
+
+        # The hook is written from the caption rather than the script: it has to work as
+        # a few words on an image, and the caption is already the distilled version.
+        hook_source = item.caption_content or data.get("script", "")
+
+        if not item.hook_content:
+            initial_hook_instructions = st.text_area(
+                "Instructions for the thumbnail text (optional)",
+                placeholder="Example: 3-5 words, all caps, curiosity-driven. Leave blank for a default.",
+                key=f"vid_init_hook_instr_{item.id}", height=70
+            )
+            if st.button("Generate thumbnail text", key=f"vid_gen_hook_{item.id}"):
+                with st.spinner("Writing thumbnail text..."):
+                    try:
+                        save_hook(item.id, generate_hook(
+                            hook_source, instructions=initial_hook_instructions or None))
+                    except Exception as e:
+                        st.error("Hook generation failed. Try again.")
+                        with st.expander("Technical details"):
+                            st.code(str(e))
+                        st.stop()
+                st.rerun()
+        else:
+            st.caption(f"Version {item.hook_version}")
+
+            def regenerate_video_hook(instructions):
+                with st.spinner("Rewriting thumbnail text..."):
+                    try:
+                        save_hook(item.id, generate_hook(
+                            hook_source, instructions=instructions or None,
+                            previous_hook=item.hook_content))
+                    except Exception as e:
+                        st.error("Hook generation failed. Try again.")
+                        with st.expander("Technical details"):
+                            st.code(str(e))
+                        st.stop()
+
+            render_accept_regenerate_edit(
+                item_id=f"vidhook_{item.id}",
+                current_value=item.hook_content,
+                on_save=lambda new_val: save_hook(item.id, new_val),
+                on_regenerate=regenerate_video_hook,
+                on_accept=lambda: approve_hook_and_advance(item.id),
+                height=60, area_label="Thumbnail text",
+                show_instructions=True,
+                instructions_placeholder="Example: shorter, bolder, more curiosity. Leave blank "
+                                          "to regenerate as-is.",
+            )
+
+    # ---------- 5. Thumbnail image ----------
+    elif stage == "image":
+        st.text_area("Thumbnail text", value=item.hook_content or "", height=50, disabled=True,
+                     key=f"vid_locked_hook_{item.id}")
+
+        image_source = item.caption_content or data.get("script", "")
+
+        if not item.image_path:
+            initial_image_instructions = st.text_area(
+                "Instructions for the thumbnail image (optional)",
+                placeholder="Example: bold colours, high contrast, a person's face on the right, "
+                            "space at the top for text. Leave blank for a default.",
+                key=f"vid_init_img_instr_{item.id}", height=70
+            )
+            if st.button("Generate thumbnail", key=f"vid_gen_img_{item.id}"):
+                with st.spinner("Generating thumbnail..."):
+                    try:
+                        save_image(item.id, generate_image(
+                            image_source, item.hook_content, initial_image_instructions or None))
+                    except Exception as e:
+                        st.error("Thumbnail generation failed. Try again or adjust your instructions.")
+                        with st.expander("Technical details"):
+                            st.code(str(e))
+                        st.stop()
+                st.rerun()
+        else:
+            st.caption(f"Version {item.image_version}")
+            st.image(item.image_path, width=320)
+
+            image_instructions = st.text_area(
+                "Instructions for regeneration (optional)",
+                placeholder="Example: brighter, less busy, leave room at the top for the text. "
+                            "Leave blank to regenerate as-is.",
+                key=f"vid_img_instr_{item.id}", height=70
+            )
+
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(key=f"regen-btn-img-{item.id}"):
+                    if st.button("Regenerate", key=f"vid_regen_img_{item.id}",
+                                 use_container_width=True):
+                        with st.spinner("Regenerating thumbnail..."):
+                            try:
+                                save_image(item.id, generate_image(
+                                    image_source, item.hook_content, image_instructions or None))
+                            except Exception as e:
+                                st.error("Thumbnail generation failed. Try again.")
+                                with st.expander("Technical details"):
+                                    st.code(str(e))
+                                st.stop()
+                        st.rerun()
+            with c2:
+                with st.container(key=f"accept-btn-img-{item.id}"):
+                    if st.button("Accept Thumbnail", key=f"vid_approve_img_{item.id}",
+                                 use_container_width=True):
+                        approve_image_and_complete(item.id)
+                        st.rerun()
+
+    # ---------- 6. Complete ----------
+    elif stage == "complete":
+        caption_noun = "Description" if content_type == "youtube_idea" else "Caption"
+
+        st.markdown("#### Thumbnail")
+        thumb_mode = st.radio(
+            "How the thumbnail should look",
+            ["Thumbnail + text", "Plain thumbnail"],
+            index=0 if item.hook_on_image else 1,
+            key=f"vid_thumb_mode_{item.id}",
+        )
+        want_text_on_thumb = thumb_mode == "Thumbnail + text"
+
+        if want_text_on_thumb != item.hook_on_image:
+            save_final_composition(item.id, item.final_image_path, want_text_on_thumb)
+            st.rerun()
+
+        if want_text_on_thumb:
+            if item.final_image_path:
+                st.image(item.final_image_path, width=320)
+            else:
+                st.info("Not composed yet. Generate the thumbnail with its text below.")
+                if item.image_path:
+                    st.image(item.image_path, width=320)
+
+            compose_instructions = st.text_area(
+                "Instructions for text placement",
+                placeholder="Put the text at the top, large and bold, keep the subject visible.",
+                key=f"vid_compose_instr_{item.id}", height=70
+            )
+            if st.button("Generate Thumbnail + Text", key=f"vid_compose_btn_{item.id}"):
+                with st.spinner("Placing text on thumbnail..."):
+                    try:
+                        composed = compose_hook_on_image(
+                            item.image_path, item.hook_content, compose_instructions)
+                        save_final_composition(item.id, composed, True)
+                    except Exception as e:
+                        st.error("Could not place the text on the thumbnail. Try again.")
+                        with st.expander("Technical details"):
+                            st.code(str(e))
+                        st.stop()
+                st.rerun()
+        elif item.image_path:
+            st.image(item.image_path, width=320)
+
+        st.divider()
+        st.markdown("#### Final video")
+        if item.video_path and os.path.exists(item.video_path):
+            st.video(item.video_path)
+        else:
+            st.error("The video file is missing from disk. Re-upload it from the video stage.")
+
+        st.markdown(f"**{caption_noun}:**")
+        st.write(item.caption_content or "")
+
+        st.divider()
+        st.markdown("#### Final Approval")
+
+        publish_blocked = want_text_on_thumb and not item.final_image_path
+
+        if item.final_status == "published":
+            st.success(f"✅ Published to {platform_label}.")
+        elif item.final_status == "scheduled":
+            when_str = (item.scheduled_at.strftime("%b %d, %Y at %I:%M %p")
+                        if item.scheduled_at else "an unset time")
+            st.info(f"📅 Approved and scheduled for {when_str}.")
+            with st.container(key=f"cancel-schedule-btn-{item.id}"):
+                if st.button("Cancel schedule", key=f"vid_cancel_sched_{item.id}"):
+                    cancel_schedule(item.id)
+                    st.rerun()
+        else:
+            if item.final_status == "final_approved":
+                st.info("✅ Approved - ready to publish once the platform is connected.")
+
+            # No publisher exists for Reels or YouTube yet, so this mirrors the News Article
+            # flow: approval and scheduling are real, the external upload is not wired up.
+            st.caption(
+                f"{platform_label} publishing isn't connected yet. Approving marks the video, "
+                f"{caption_noun.lower()} and thumbnail as final so they're ready to post."
+            )
+
+            schedule_open_key = f"vid_show_sched_{item.id}"
+            if schedule_open_key not in st.session_state:
+                st.session_state[schedule_open_key] = False
+
+            pc1, pc2 = st.columns(2)
+            with pc1:
+                with st.container(key=f"accept-btn-final-{item.id}"):
+                    if st.button("✅  Approve", key=f"vid_approve_final_{item.id}",
+                                 disabled=publish_blocked, use_container_width=True):
+                        approve_final(item.id)
+                        st.rerun()
+            with pc2:
+                with st.container(key=f"pillbtn-schedule-{item.id}"):
+                    if st.button("📅  Approve & Schedule", key=f"vid_sched_toggle_{item.id}",
+                                 disabled=publish_blocked, use_container_width=True):
+                        st.session_state[schedule_open_key] = not st.session_state[schedule_open_key]
+                        st.rerun()
+
+            if publish_blocked:
+                st.caption("Generate the thumbnail with its text above first.")
+
+            if st.session_state[schedule_open_key] and not publish_blocked:
+                sc1, sc2, sc3 = st.columns([2, 2, 1])
+                with sc1:
+                    sched_date = st.date_input("Date", value=date.today(), min_value=date.today(),
+                                                key=f"vid_sched_date_{item.id}")
+                with sc2:
+                    sched_time = st.time_input("Time", value=dtime(9, 0),
+                                                key=f"vid_sched_time_{item.id}")
+                with sc3:
+                    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                    if st.button("Confirm", key=f"vid_sched_confirm_{item.id}",
+                                 use_container_width=True):
+                        approve_and_schedule(item.id, datetime.combine(sched_date, sched_time))
+                        st.session_state[schedule_open_key] = False
+                        st.rerun()
 
 
 def render_simple_detail(item, content_type, data):

@@ -18,10 +18,17 @@ SYSTEM_PROMPT = (
 )
 
 
-def _call_model(user_prompt):
+# Long-form output (a full 8-12 minute YouTube script is 1200-1800 words, roughly
+# 2000-2500 tokens) overruns the default budget and comes back as truncated JSON, which
+# fails to parse on every retry. Those calls pass LONG_FORM_MAX_TOKENS instead.
+DEFAULT_MAX_TOKENS = 4000
+LONG_FORM_MAX_TOKENS = 8000
+
+
+def _call_model(user_prompt, max_tokens=DEFAULT_MAX_TOKENS):
     response = client.chat.completions.create(
         model=MODEL,
-        max_tokens=4000,
+        max_tokens=max_tokens,
         temperature=1.0,
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -42,10 +49,10 @@ def _parse_json(raw_text):
     return json.loads(cleaned)
 
 
-def _call_model_with_retry(prompt, max_attempts=3):
+def _call_model_with_retry(prompt, max_attempts=3, max_tokens=DEFAULT_MAX_TOKENS):
     last_error = None
     for attempt in range(1, max_attempts + 1):
-        raw_text = _call_model(prompt)
+        raw_text = _call_model(prompt, max_tokens=max_tokens)
         try:
             return _parse_json(raw_text)
         except json.JSONDecodeError as e:
@@ -143,37 +150,152 @@ def generate_news_article(transcript_text, instructions=None):
     return [result]
 
 
-def generate_reel_ideas(transcript_text, instructions=None):
+# Script length targets per platform format. Word counts are derived from an average
+# speaking pace of roughly 150 words per minute, so the script the user reads out lands
+# close to the runtime the format actually expects.
+SCRIPT_FORMATS = {
+    "reel_idea": {
+        "short": {
+            "label": "Short (up to 30s)",
+            "brief": "a SHORT Instagram Reel of about 20-30 seconds. Write roughly 55-80 "
+                     "words of spoken script - one single idea, delivered fast, no preamble. "
+                     "Get to the point in the first sentence.",
+        },
+        "long": {
+            "label": "Long (up to 90s)",
+            "brief": "a LONGER Instagram Reel of about 60-90 seconds. Write roughly 150-220 "
+                     "words of spoken script - room for a setup, two or three supporting "
+                     "beats, and a closing line, but keep the pace tight throughout.",
+        },
+    },
+    "youtube_idea": {
+        "full": {
+            "label": "Full-length (8-12 min)",
+            "brief": "a FULL-LENGTH YouTube video of about 8-12 minutes. Write roughly "
+                     "1200-1800 words of spoken script, structured with a cold-open hook, "
+                     "an intro that states what the viewer will learn, three to five main "
+                     "sections with clear verbal transitions between them, and an outro "
+                     "with a call to action. Write it as spoken narration, not bullet notes.",
+        },
+    },
+}
+
+DEFAULT_SCRIPT_FORMAT = {"reel_idea": "short", "youtube_idea": "full"}
+
+
+def script_format_brief(content_type, script_format):
+    """The length instruction for a content type + format, falling back to its default."""
+    formats = SCRIPT_FORMATS.get(content_type, {})
+    chosen = formats.get(script_format) or formats.get(DEFAULT_SCRIPT_FORMAT.get(content_type, ""))
+    return chosen["brief"] if chosen else ""
+
+
+def generate_reel_ideas(transcript_text, instructions=None, script_format="short"):
     prompt = (
         "Based on this transcript, generate exactly 5 Instagram Reel ideas. The user will "
         "take these and shoot the actual video themselves, so each needs only: a hook "
-        "(first 3 seconds, scroll-stopping) and a complete script for the full reel."
+        "(first 3 seconds, scroll-stopping) and a complete script.\n\n"
+        "Each script must be written for "
+        + script_format_brief("reel_idea", script_format)
         + _instruction_note(instructions) +
         "\n\nTranscript:\n" + transcript_text + "\n\n"
         "Respond with ONLY this JSON structure:\n"
         '{"reels": [{"hook": "...", "script": "..."}]}\n'
         '(Provide exactly 5 items in the "reels" array.)'
     )
-    result = _call_model_with_retry(prompt)
+    # Five long-format reel scripts approach the default budget, so they get the
+    # long-form one too rather than risking a truncated response.
+    budget = LONG_FORM_MAX_TOKENS if script_format == "long" else DEFAULT_MAX_TOKENS
+    result = _call_model_with_retry(prompt, max_tokens=budget)
     return result.get("reels", [])
 
 
-def generate_youtube_ideas(transcript_text, instructions=None):
+def generate_youtube_ideas(transcript_text, instructions=None, script_format="full", count=5):
+    """Generate YouTube ideas one call per video.
+
+    Five full-length scripts in a single response run to well over 10,000 tokens, which
+    truncates the JSON mid-string and fails every retry. Asking for one video at a time
+    keeps each response comfortably inside the budget; previously used titles are passed
+    back in so the set stays varied despite being generated independently.
+    """
+    videos = []
+    used_titles = []
+
+    for _ in range(count):
+        avoid_note = ""
+        if used_titles:
+            avoid_note = (
+                "\n\nThese video ideas have already been written, so pick a clearly "
+                "different angle and topic from all of them:\n- " + "\n- ".join(used_titles)
+            )
+
+        prompt = (
+            "Based on this transcript, generate 1 YouTube video idea. The user will take "
+            "this and shoot the actual video themselves, so it needs only: an SEO-optimized "
+            "title and a complete script.\n\n"
+            "The script must be written for "
+            + script_format_brief("youtube_idea", script_format)
+            + _instruction_note(instructions) + avoid_note +
+            "\n\nTranscript:\n" + transcript_text + "\n\n"
+            "Respond with ONLY this JSON structure:\n"
+            '{"title": "...", "script": "..."}'
+        )
+        video = _call_model_with_retry(prompt, max_tokens=LONG_FORM_MAX_TOKENS)
+        if video.get("title"):
+            used_titles.append(video["title"])
+        videos.append(video)
+
+    return videos
+
+
+def generate_video_caption(content_type, script_text, title_or_hook="",
+                           instructions=None, previous_caption=None):
+    """Write the caption/description that accompanies an already-shot video.
+
+    Instagram and YouTube want very different things here - a Reel caption is short and
+    conversational with hashtags, a YouTube description is longer, front-loads the value
+    for search, and carries chapters - so the two get separate briefs.
+    """
+    briefs = {
+        "reel_idea": (
+            "Write ONE Instagram Reel caption for this video. Conversational and punchy, "
+            "under 125 words so it isn't truncated in the feed. Open with a line that makes "
+            "someone stop scrolling, then add context. End with a question or call to action, "
+            "then 5-10 relevant hashtags on their own line."
+        ),
+        "youtube_idea": (
+            "Write ONE YouTube video description for this video. First two lines must work "
+            "standalone as the search snippet and state the value clearly. Then 100-200 words "
+            "expanding on what the video covers, then a short list of 5-8 relevant tags/keywords "
+            "on their own line prefixed with #."
+        ),
+    }
+
+    brief = briefs.get(content_type, briefs["reel_idea"])
+
+    avoid_repeat_note = ""
+    if previous_caption:
+        avoid_repeat_note = (
+            "\n\nIMPORTANT: The previous caption was:\n\"" + previous_caption + "\"\n"
+            "Write a meaningfully different one - a different opening line, angle, and "
+            "structure. Do not just swap a few words."
+        )
+
+    context = f"Title/hook: {title_or_hook}\n\n" if title_or_hook else ""
+
     prompt = (
-        "Based on this transcript, generate exactly 5 YouTube video ideas. The user will "
-        "take these and shoot the actual video themselves, so each needs only: an "
-        "SEO-optimized title and a complete script for the full video."
-        + _instruction_note(instructions) +
-        "\n\nTranscript:\n" + transcript_text + "\n\n"
+        brief
+        + _instruction_note(instructions) + avoid_repeat_note +
+        "\n\nThe video was shot from this script:\n" + context + script_text + "\n\n"
         "Respond with ONLY this JSON structure:\n"
-        '{"videos": [{"title": "...", "script": "..."}]}\n'
-        '(Provide exactly 5 items in the "videos" array.)'
+        '{"caption": "..."}'
     )
     result = _call_model_with_retry(prompt)
-    return result.get("videos", [])
+    return result.get("caption", "")
 
 
-def regenerate_single_item(content_type, transcript_text, previous_text=None, instructions=None):
+def regenerate_single_item(content_type, transcript_text, previous_text=None, instructions=None,
+                           script_format=None):
     avoid_repeat_note = ""
     if previous_text:
         avoid_repeat_note = (
@@ -222,14 +344,16 @@ def regenerate_single_item(content_type, transcript_text, previous_text=None, in
         ),
         "reel_idea": (
             "Based on this transcript, generate 1 Instagram Reel idea with a hook "
-            "and a complete script for the full reel." + note +
+            "and a complete script. The script must be written for "
+            + script_format_brief("reel_idea", script_format) + note +
             "\n\nTranscript:\n" + transcript_text +
             "\n\nRespond with ONLY this JSON structure:\n"
             '{"hook": "...", "script": "..."}'
         ),
         "youtube_idea": (
             "Based on this transcript, generate 1 YouTube video idea with an SEO title "
-            "and a complete script for the full video." + note +
+            "and a complete script. The script must be written for "
+            + script_format_brief("youtube_idea", script_format) + note +
             "\n\nTranscript:\n" + transcript_text +
             "\n\nRespond with ONLY this JSON structure:\n"
             '{"title": "...", "script": "..."}'
@@ -240,7 +364,14 @@ def regenerate_single_item(content_type, transcript_text, previous_text=None, in
     if not prompt:
         raise ValueError(f"Unknown content_type: {content_type}")
 
-    return _call_model_with_retry(prompt)
+    # A single full-length YouTube script, or a long reel script, needs the bigger budget
+    # for the same reason the batch generators do.
+    long_form = content_type == "youtube_idea" or (
+        content_type == "reel_idea" and script_format == "long"
+    )
+    return _call_model_with_retry(
+        prompt, max_tokens=LONG_FORM_MAX_TOKENS if long_form else DEFAULT_MAX_TOKENS
+    )
 
 
 def generate_hook(approved_post_text, instructions=None, previous_hook=None):
