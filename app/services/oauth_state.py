@@ -38,19 +38,26 @@ def _prune(data):
     return {k: v for k, v in data.items() if v.get("created_at", 0) > cutoff}
 
 
-def save_state(platform, state):
+def save_state(platform, state, extra=None):
+    """Record a state token. `extra` carries anything the callback will need that was
+    only known when the login URL was built - X's PKCE code verifier, for instance,
+    which the token exchange has to send back and cannot re-derive."""
     data = _prune(_load())
-    data[state] = {"platform": platform, "created_at": time.time()}
+    data[state] = {"platform": platform, "created_at": time.time(), "extra": extra or {}}
     _save(data)
 
 
 def consume_state(platform, state):
-    """True if this state was issued for this platform and hasn't been used yet."""
+    """Return the stored entry if this state was issued for this platform and hasn't
+    been used yet, otherwise None. Truthy/falsy either way, so callers that only need
+    a yes/no can test it directly."""
     if not state:
-        return False
+        return None
 
     data = _prune(_load())
     entry = data.pop(state, None)
     _save(data)
 
-    return bool(entry and entry.get("platform") == platform)
+    if not entry or entry.get("platform") != platform:
+        return None
+    return entry

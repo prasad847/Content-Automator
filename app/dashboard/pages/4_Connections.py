@@ -6,9 +6,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 import streamlit as st
 
 from db import connection_status, delete_connection
-from services import facebook_service, linkedin_service
+from services import facebook_service, linkedin_service, x_service, threads_service
 from services.oauth_state import save_state
-from config import OAUTH_SERVER_PORT, LINKEDIN_AUTHOR_MODE
+from config import OAUTH_SERVER_PORT, LINKEDIN_AUTHOR_MODE, PUBLIC_MEDIA_BASE_URL
 
 css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "style.css")
 if os.path.exists(css_path):
@@ -72,6 +72,21 @@ def linkedin_login_url():
     return linkedin_service.get_login_url(state)
 
 
+def x_login_url():
+    """X additionally needs PKCE: the verifier is stored with the state, because the
+    callback has to send it back on the token exchange and cannot re-derive it."""
+    state = x_service.generate_state()
+    code_verifier, code_challenge = x_service.generate_pkce_pair()
+    save_state("x", state, extra={"code_verifier": code_verifier})
+    return x_service.get_login_url(state, code_challenge)
+
+
+def threads_login_url():
+    state = threads_service.generate_state()
+    save_state("threads", state)
+    return threads_service.get_login_url(state)
+
+
 st.info(
     f"The OAuth callback server must be running on port {OAUTH_SERVER_PORT} for these "
     "buttons to work. Start it in a second terminal with `python run_oauth_server.py` "
@@ -91,6 +106,31 @@ render_platform(
     "Create the app at developer.linkedin.com and add the redirect URL "
     f"http://localhost:{OAUTH_SERVER_PORT}/linkedin/callback to its Auth tab.",
 )
+
+render_platform(
+    "x", "X (Twitter)", "✖️", x_service,
+    x_login_url,
+    "Add X_CLIENT_ID (and X_CLIENT_SECRET, if the app is a confidential client) to .env, "
+    "then restart Streamlit. Create the app at developer.x.com, turn on OAuth 2.0 with "
+    "PKCE, and add the callback URL "
+    f"http://localhost:{OAUTH_SERVER_PORT}/x/callback",
+)
+
+render_platform(
+    "threads", "Threads", "🧵", threads_service,
+    threads_login_url,
+    "Add THREADS_APP_ID and THREADS_APP_SECRET to .env, then restart Streamlit. Create "
+    "the app at developers.facebook.com with the Threads API use case, and add the "
+    f"redirect URI http://localhost:{OAUTH_SERVER_PORT}/threads/callback",
+)
+
+if not PUBLIC_MEDIA_BASE_URL:
+    st.caption(
+        "Threads publishes text only right now. Its API fetches images by URL rather than "
+        "accepting an upload, so an image can only be attached once PUBLIC_MEDIA_BASE_URL "
+        "in .env points at a public address serving app/generated_images. Facebook, "
+        "LinkedIn and X all take the image bytes directly and are unaffected."
+    )
 
 if LINKEDIN_AUTHOR_MODE == "organization":
     st.caption(
