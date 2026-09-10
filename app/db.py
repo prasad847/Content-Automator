@@ -285,35 +285,46 @@ def save_script_format(item_id, script_format):
 
 
 def approve_script_and_advance(item_id):
-    """Approve the script and move the item into the video upload stage."""
+    """Approve the script and move the item into the caption stage.
+
+    This used to advance to a "video" stage where the user uploaded the video they had
+    shot. That stage is out of scope for this version - see the commented-out block
+    below - so the script now leads straight into the caption.
+    """
     session = Session()
     item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
     item.status = "approved"
-    item.stage = "video"
-    session.commit()
-    session.close()
-
-
-def save_video(item_id, video_path):
-    """Attach an uploaded video file. Resets the caption and any final approval, because
-    a different take can change what the caption should say."""
-    session = Session()
-    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
-    item.video_path = video_path
-    item.video_status = "draft"
-    item.final_status = "draft"
-    session.commit()
-    session.close()
-
-
-def approve_video_and_advance(item_id):
-    """Approve the uploaded video and move the item into the caption stage."""
-    session = Session()
-    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
-    item.video_status = "approved"
     item.stage = "caption"
     session.commit()
     session.close()
+
+
+# --- Video upload: out of scope for this version -----------------------------
+# Reels and YouTube are scoped to drafting only (script, caption, hook, thumbnail),
+# with no publishing, so there is nothing for an uploaded video file to feed into.
+# The video_path / video_status columns are left on the model and in the database so
+# that restoring this is just a matter of uncommenting - no migration needed.
+#
+# def save_video(item_id, video_path):
+#     """Attach an uploaded video file. Resets the caption and any final approval, because
+#     a different take can change what the caption should say."""
+#     session = Session()
+#     item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+#     item.video_path = video_path
+#     item.video_status = "draft"
+#     item.final_status = "draft"
+#     session.commit()
+#     session.close()
+#
+#
+# def approve_video_and_advance(item_id):
+#     """Approve the uploaded video and move the item into the caption stage."""
+#     session = Session()
+#     item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+#     item.video_status = "approved"
+#     item.stage = "caption"
+#     session.commit()
+#     session.close()
 
 
 def save_caption(item_id, caption_text):
@@ -389,6 +400,62 @@ def save_hook(item_id, hook_text):
     item.hook_version = (item.hook_version or 0) + 1
     item.hook_on_image = False
     item.final_image_path = None
+    item.final_status = "draft"
+    session.commit()
+    session.close()
+
+
+def skip_hook_and_advance(item_id):
+    """Move past the hook stage without one, into the image stage.
+
+    Recorded as "skipped" rather than "approved" so the publish step can tell the
+    difference between a hook the user rejected and one that simply hasn't been written
+    yet, and so the stage tracker can show it as passed over rather than completed.
+    """
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.hook_content = None
+    item.hook_status = "skipped"
+    item.hook_version = 0
+    # Without a hook there is nothing to composite onto the image.
+    item.hook_on_image = False
+    item.final_image_path = None
+    item.stage = "image"
+    session.commit()
+    session.close()
+
+
+def skip_image_and_complete(item_id):
+    """Move past the image stage without one, straight to complete. The post will
+    publish as text only, since there is no image to attach."""
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.image_path = None
+    item.image_status = "skipped"
+    item.image_version = 0
+    item.hook_on_image = False
+    item.final_image_path = None
+    item.stage = "complete"
+    session.commit()
+    session.close()
+
+
+def revisit_stage(item_id, stage):
+    """Send a completed item back to its hook or image stage.
+
+    Skipping is meant to be a shortcut, not a one-way door: without this the only way
+    to add a hook or image after skipping would be a full reset that discards the post.
+    """
+    if stage not in ("hook", "image"):
+        raise ValueError(f"Cannot revisit stage: {stage}")
+
+    session = Session()
+    item = session.query(ContentItem).filter(ContentItem.id == item_id).first()
+    item.stage = stage
+    if stage == "hook":
+        item.hook_status = "draft"
+    else:
+        item.image_status = "draft"
     item.final_status = "draft"
     session.commit()
     session.close()
