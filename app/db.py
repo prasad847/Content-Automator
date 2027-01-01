@@ -133,14 +133,12 @@ def update_content_item_schedule(item_id, scheduled_datetime):
     session.close()
 
 
-def get_scheduled_posts():
-    """Return all approved content items that have a schedule time set, soonest first."""
+def get_dated_content_items():
+    """Return content items that were scheduled or published, for the calendar."""
     session = Session()
     items = (
         session.query(ContentItem)
-        .filter(ContentItem.status == "approved")
-        .filter(ContentItem.scheduled_at.isnot(None))
-        .order_by(ContentItem.scheduled_at.asc())
+        .filter(or_(ContentItem.scheduled_at.isnot(None), ContentItem.published_at.isnot(None)))
         .all()
     )
     session.close()
@@ -540,6 +538,35 @@ def cancel_schedule(item_id):
     item.scheduled_at = None
     session.commit()
     session.close()
+
+
+def _change_schedule(item_id, from_statuses, fields):
+    # Conditional, because the calendar may be showing a post that has since gone out.
+    session = Session()
+    changed = (
+        session.query(ContentItem)
+        .filter(ContentItem.id == item_id)
+        .filter(ContentItem.status != "published")
+        .filter(ContentItem.final_status.in_(from_statuses))
+        .update(fields, synchronize_session=False)
+    )
+    session.commit()
+    session.close()
+    return bool(changed)
+
+
+def reschedule_content_item(item_id, scheduled_datetime):
+    """Move a scheduled post, or retry a failed one, at a new time. Returns False if the
+    post is no longer in a state where that makes sense."""
+    return _change_schedule(item_id, ["scheduled", "failed"], {
+        "final_status": "scheduled", "scheduled_at": scheduled_datetime, "error_message": None,
+    })
+
+
+def cancel_scheduled_item(item_id):
+    """cancel_schedule, but only if the post is still waiting to go out."""
+    return _change_schedule(item_id, ["scheduled"],
+                            {"final_status": "final_approved", "scheduled_at": None})
 
 
 def get_due_scheduled_items():

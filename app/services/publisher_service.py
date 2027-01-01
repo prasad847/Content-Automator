@@ -5,7 +5,7 @@ from services.facebook_service import publish_post as facebook_publish_post
 from services import linkedin_service, x_service, threads_service
 
 
-def _compose_message(item):
+def compose_message(item):
     """Build the text body from the item's saved publish flags.
 
     Shared by every platform: the hook is only prepended when it isn't already burned
@@ -19,7 +19,7 @@ def _compose_message(item):
     return message.strip()
 
 
-def _resolve_image_path(item):
+def resolve_image_path(item):
     """The image to attach, or None. Prefers the hook-burned-in version when that's
     the mode the user picked."""
     if not item.publish_include_image:
@@ -48,7 +48,7 @@ def post_to_facebook(message, image_path=None):
 def publish_facebook_item(item):
     """Publish an approved facebook_post content item using its saved publish flags."""
     try:
-        result = post_to_facebook(_compose_message(item), _resolve_image_path(item))
+        result = post_to_facebook(compose_message(item), resolve_image_path(item))
         post_url = f"https://www.facebook.com/{result}"
 
         mark_content_item_published(item.id)
@@ -78,7 +78,7 @@ def post_to_linkedin(message, image_path=None):
 def publish_linkedin_item(item):
     """Publish an approved linkedin_post content item using its saved publish flags."""
     try:
-        post_urn = post_to_linkedin(_compose_message(item), _resolve_image_path(item))
+        post_urn = post_to_linkedin(compose_message(item), resolve_image_path(item))
         post_url = linkedin_service.post_url_for(post_urn)
 
         mark_content_item_published(item.id)
@@ -141,7 +141,7 @@ def post_to_x(message, image_path=None):
 def publish_x_item(item):
     """Publish an approved x_post content item using its saved publish flags."""
     try:
-        tweet_id, username = post_to_x(_compose_message(item), _resolve_image_path(item))
+        tweet_id, username = post_to_x(compose_message(item), resolve_image_path(item))
         post_url = x_service.post_url_for(tweet_id, username)
 
         mark_content_item_published(item.id)
@@ -170,8 +170,8 @@ def post_to_threads(message, image_path=None):
 def publish_threads_item(item):
     """Publish an approved threads_post content item using its saved publish flags."""
     try:
-        image_path = _resolve_image_path(item)
-        post_id, username = post_to_threads(_compose_message(item), image_path)
+        image_path = resolve_image_path(item)
+        post_id, username = post_to_threads(compose_message(item), image_path)
         post_url = threads_service.post_url_for(post_id, username)
 
         # Threads fetches images by URL rather than accepting bytes, so an image the

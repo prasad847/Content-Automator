@@ -5,10 +5,12 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import streamlit as st
 
+from services.scheduler_service import start_scheduler
 from services.youtube_upload_worker import start_upload_worker
 
-# Started here rather than on the YouTube page so that an interrupted upload resumes as
-# soon as any page of the dashboard is opened.
+# Started here rather than on individual pages, so due posts go out and an interrupted
+# upload resumes whichever page of the dashboard is opened first.
+start_scheduler()
 start_upload_worker()
 
 pages = [

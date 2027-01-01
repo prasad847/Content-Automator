@@ -1,0 +1,161 @@
+/* Lives in the component's shadow root, so nothing here leaks out and the dashboard's
+   own !important rules do not reach in. Colour variables come from style.css. */
+
+.cal{
+    display: flex;
+    gap: 20px;
+    font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif;
+    font-size: 13px;
+    color: var(--text);
+    container-type: inline-size;
+}
+.cal *{ box-sizing: border-box; }
+button, select{ font: inherit; color: inherit; cursor: pointer; }
+button{ background: none; border: 0; padding: 0; }
+button:focus-visible, select:focus-visible{ outline: 2px solid var(--brand); outline-offset: 1px; }
+
+.main{ flex: 1; min-width: 0; }
+
+/* Toolbar */
+.toolbar{ display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.pill{
+    height: 38px; padding: 0 18px; border-radius: 999px;
+    border: 1px solid #C4C7D0; background: var(--surface); font-weight: 500;
+}
+.pill:hover{ background: var(--muted-bg); }
+.arrow{ width: 34px; height: 34px; border-radius: 50%; font-size: 22px; line-height: 1; }
+.arrow:hover{ background: var(--muted-hover); }
+.arrow.small{ width: 26px; height: 26px; font-size: 17px; }
+.heading{ flex: 1; font-size: 21px; padding-left: 6px; }
+
+.banner{
+    display: block; width: 100%; text-align: left; margin-bottom: 12px;
+    padding: 10px 14px; border-radius: 10px; background: var(--amber-tint); font-weight: 500;
+}
+.banner:hover{ filter: brightness(.97); }
+
+/* Left panel */
+.side{ width: 200px; flex: none; }
+.mini-head{ display: flex; align-items: center; height: 38px; font-weight: 600; }
+.mini-head span{ flex: 1; }
+.mini{ display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; row-gap: 2px; }
+.mini-name{ font-size: 10px; color: var(--text-muted); padding: 4px 0; }
+.mini-day{ position: relative; width: 25px; height: 25px; border-radius: 50%; font-size: 11px; }
+.mini-day:hover{ background: var(--muted-hover); }
+.mini-day.outside{ color: var(--text-faint); }
+.mini-day.selected{ background: var(--brand-tint); color: var(--brand); font-weight: 600; }
+.mini-day.today{ background: var(--brand); color: #fff; font-weight: 600; }
+.mini-day.busy::after{
+    content: ""; position: absolute; left: 50%; bottom: 1px; width: 4px; height: 4px;
+    margin-left: -2px; border-radius: 50%; background: var(--brand);
+}
+.mini-day.today.busy::after{ background: #fff; }
+.side-title{ font-weight: 600; margin: 20px 0 6px; }
+.check{ display: flex; align-items: center; gap: 10px; padding: 5px 0; cursor: pointer; }
+.check input{ width: 17px; height: 17px; margin: 0; cursor: pointer; }
+.legend{ padding: 3px 0; color: var(--text-muted); }
+
+/* Day and week */
+.scroller{
+    height: max(420px, calc(100vh - 310px)); overflow: auto;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+}
+.time-grid{ min-width: calc(60px + var(--days) * 84px); }
+.day-heads, .day-columns{ display: grid; grid-template-columns: 60px repeat(var(--days), minmax(0, 1fr)); }
+.day-heads{
+    position: sticky; top: 0; z-index: 5; background: var(--surface);
+    border-bottom: 1px solid #C9CBD6;
+}
+.zone{ align-self: end; padding: 0 6px 6px 0; text-align: right; font-size: 9px; color: var(--text-muted); }
+.day-head{ display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 0 8px; }
+.day-name{ font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+.day-number{
+    width: 42px; height: 42px; border-radius: 50%; font-size: 23px;
+    display: grid; place-items: center;
+}
+.day-head:hover .day-number{ background: var(--muted-bg); }
+.day-head.today .day-name{ color: var(--brand); }
+.day-head.today .day-number{ background: var(--brand); color: #fff; }
+
+.day-columns{ height: calc(24 * var(--hour)); }
+.hours{ position: relative; }
+.hours span{
+    position: absolute; right: 8px; transform: translateY(-50%);
+    font-size: 10.5px; color: var(--text-muted); white-space: nowrap;
+}
+.day-column{
+    position: relative; border-left: 1px solid var(--border);
+    background: repeating-linear-gradient(to bottom,
+        transparent 0 calc(var(--hour) - 1px), var(--border) calc(var(--hour) - 1px) var(--hour));
+}
+.now-line{
+    position: absolute; left: 0; right: 0; height: 2px; margin-top: -1px;
+    background: #DC2626; pointer-events: none; z-index: 3;
+}
+.now-line::before{
+    content: ""; position: absolute; left: -6px; top: -5px; width: 12px; height: 12px;
+    border-radius: 50%; background: #DC2626;
+}
+
+/* Posts */
+.event{
+    background: var(--color); color: #fff; border-radius: 6px; text-align: left;
+    font-size: 11.5px; font-weight: 600; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.event:hover{ filter: brightness(.92); }
+.event.block{ position: absolute; padding: 0 6px; z-index: 2; }
+.event.chip{ display: block; width: 100%; padding: 4px 6px; margin-top: 3px; }
+/* Done: same hue, washed out, so what is still to come stands out. */
+.event.is-published{
+    background: color-mix(in srgb, var(--color) 16%, white);
+    color: color-mix(in srgb, var(--color) 75%, black);
+}
+.event.attention{
+    background: #FDEDED; color: #991B1B; box-shadow: inset 0 0 0 1.5px #DC2626;
+}
+.event.more{ background: var(--muted-hover); color: var(--text); text-align: center; }
+
+/* Month */
+.month-grid{
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
+}
+.month-name{
+    padding: 10px 0 4px; text-align: center; font-size: 11px; font-weight: 500;
+    text-transform: uppercase; color: var(--text-muted);
+}
+.month-cell{
+    min-height: 118px; padding: 4px;
+    border-top: 1px solid var(--border); border-left: 1px solid var(--border);
+}
+.month-cell:nth-child(7n + 1){ border-left: 0; }
+.month-cell.outside{ background: var(--bg); }
+.month-number{ display: block; width: 26px; height: 26px; margin: 0 auto; border-radius: 50%; font-size: 12px; }
+.month-number:hover{ background: var(--muted-hover); }
+.month-cell.outside .month-number{ color: var(--text-faint); }
+.month-number.today{ background: var(--brand); color: #fff; }
+.chip-more{ width: 100%; padding: 4px 6px; margin-top: 3px; text-align: left; font-size: 11.5px; font-weight: 600; border-radius: 6px; }
+.chip-more:hover{ background: var(--muted-hover); }
+
+/* List */
+.list{ background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 8px 16px 16px; }
+.list-title{ font-size: 15px; font-weight: 600; margin: 14px 0 6px; }
+.row{
+    display: grid; grid-template-columns: 130px 64px 12px 110px minmax(0, 1fr) 140px;
+    gap: 10px; align-items: center; width: 100%; padding: 11px 8px;
+    text-align: left; border-top: 1px solid var(--border);
+}
+.row:hover{ background: var(--bg); }
+.row-date, .row-time{ color: var(--text-muted); }
+.dot{ width: 11px; height: 11px; border-radius: 50%; background: var(--color); }
+.row-platform{ font-weight: 600; }
+.row-title{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty{ padding: 24px 8px; color: var(--text-muted); }
+
+@container (max-width: 760px){
+    .side{ display: none; }
+    .heading{ font-size: 16px; }
+    .row{ grid-template-columns: 100px 52px 12px minmax(0, 1fr); }
+    .row-title, .row-status{ grid-column: 4; }
+}
