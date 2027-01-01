@@ -1,8 +1,20 @@
+import os
+import sys
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import streamlit as st
+
+from services.youtube_upload_worker import start_upload_worker
+
+# Started here rather than on the YouTube page so that an interrupted upload resumes as
+# soon as any page of the dashboard is opened.
+start_upload_worker()
 
 pages = [
     st.Page("app.py", title="App", icon="🏠", default=True),
     st.Page("pages/1_scheduled_posts.py", title="Schedule Posts", icon="📅", url_path="Scheduled_Posts"),
+    st.Page("pages/5_YouTube_Upload.py", title="YouTube Upload", icon="▶️", url_path="YouTube_Upload"),
     st.Page("pages/2_Analytics.py", title="Analytics", icon="📊"),
     st.Page("pages/3_Logs.py", title="Logs", icon="📋"),
     st.Page("pages/4_Connections.py", title="Connections", icon="🔗"),

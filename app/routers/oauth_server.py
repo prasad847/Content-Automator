@@ -25,12 +25,14 @@ from routers.facebook import router as facebook_router
 from routers.linkedin import router as linkedin_router
 from routers.x import router as x_router
 from routers.threads import router as threads_router
+from routers.youtube import router as youtube_router
 
 app = FastAPI(title="Content Automator OAuth Callbacks")
 app.include_router(facebook_router)
 app.include_router(linkedin_router)
 app.include_router(x_router)
 app.include_router(threads_router)
+app.include_router(youtube_router)
 
 # Threads (and Instagram) fetch images by URL rather than accepting an upload, so a
 # generated image has to be reachable from the internet before it can be attached.
@@ -53,7 +55,8 @@ def index():
         "<ul><li><code>/facebook/callback</code></li>"
         "<li><code>/linkedin/callback</code></li>"
         "<li><code>/x/callback</code></li>"
-        "<li><code>/threads/callback</code></li></ul>"
+        "<li><code>/threads/callback</code></li>"
+        "<li><code>/youtube/callback</code></li></ul>"
     )
 
 

@@ -16,7 +16,7 @@
 # ALTER TABLE connections ADD COLUMN expires_at TIMESTAMP;
 # ALTER TABLE connections ADD COLUMN account_name VARCHAR;
 
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Boolean
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Text, DateTime, ForeignKey, Boolean
 from sqlalchemy.orm import declarative_base, relationship
 from datetime import datetime
 import os
@@ -116,6 +116,38 @@ class Connection(Base):
     refresh_token = Column(Text, nullable=True)
     expires_at = Column(DateTime, nullable=True)
     account_name = Column(String, nullable=True)  # display name, shown on Connections
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class YouTubeUpload(Base):
+    """A ready-made video the user uploaded to be scheduled on YouTube.
+
+    Separate from content_items because these have no source audio, script or approval
+    stages - only a file, its metadata and a publish time.
+    """
+    __tablename__ = "youtube_uploads"
+
+    id = Column(Integer, primary_key=True)
+    file_path = Column(Text)  # local copy, deleted once the video is confirmed public
+    original_name = Column(String)
+    file_size = Column(BigInteger)
+    thumbnail_path = Column(Text, nullable=True)
+    title = Column(String(100))
+    description = Column(Text, default="")
+    tags = Column(Text, default="")  # comma separated
+    made_for_kids = Column(Boolean, default=False)
+    # Naive UTC, unlike content_items.scheduled_at (local time): this value is handed to
+    # YouTube, which works in UTC.
+    publish_at = Column(DateTime)
+    # queued -> uploading -> scheduled -> published, or failed / cancelled
+    status = Column(String, default="queued")
+    bytes_sent = Column(BigInteger, default=0)
+    session_url = Column(Text, nullable=True)  # resumable upload session
+    channel_id = Column(String, nullable=True)  # the channel the session/video belongs to
+    video_id = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
+    worker_id = Column(String, nullable=True)  # which worker currently owns the upload
+    heartbeat_at = Column(DateTime, nullable=True)  # a stale one means that worker died
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

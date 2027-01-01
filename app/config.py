@@ -41,6 +41,12 @@ THREADS_APP_ID = os.getenv("THREADS_APP_ID")
 THREADS_APP_SECRET = os.getenv("THREADS_APP_SECRET")
 THREADS_REDIRECT_URI = os.getenv("THREADS_REDIRECT_URI", "http://localhost:8000/threads/callback")
 
+# --- YouTube (Google OAuth, "Web application" client) ---
+# Separate from the Drive service account, which cannot upload to a person's channel.
+YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID")
+YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET")
+YOUTUBE_REDIRECT_URI = os.getenv("YOUTUBE_REDIRECT_URI", "http://localhost:8000/youtube/callback")
+
 # Threads and Instagram cannot be sent image bytes - their publishing APIs take a
 # publicly reachable image URL instead. Set this to the public base URL of somewhere
 # that serves app/generated_images, and image posts start working; leave it blank and

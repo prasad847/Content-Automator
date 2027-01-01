@@ -1,7 +1,8 @@
 import json
 from datetime import datetime, timedelta
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import sessionmaker
-from models import engine, Job, Transcript, ContentItem, Connection, Log
+from models import engine, Job, Transcript, ContentItem, Connection, Log, YouTubeUpload
 
 Session = sessionmaker(bind=engine)
 
@@ -663,3 +664,86 @@ def connection_status(platform):
         "page_id": connection.page_id,
         "expires_at": connection.expires_at,
     }
+
+
+# --- YouTube scheduled uploads --------------------------------------------------
+# The upload worker and the dashboard both write these rows, so status changes are
+# conditional UPDATEs: each side only moves a row out of the state it expects.
+
+def create_youtube_upload(**fields):
+    """Queue a video for the upload worker. Returns the new row's id."""
+    session = Session()
+    upload = YouTubeUpload(status="queued", bytes_sent=0, **fields)
+    session.add(upload)
+    session.commit()
+    upload_id = upload.id
+    session.close()
+    return upload_id
+
+
+def get_youtube_upload(upload_id):
+    session = Session()
+    upload = session.query(YouTubeUpload).filter(YouTubeUpload.id == upload_id).first()
+    session.close()
+    return upload
+
+
+def get_youtube_uploads(statuses=None):
+    """Return YouTube uploads, optionally only those in the given statuses, soonest first."""
+    session = Session()
+    query = session.query(YouTubeUpload)
+    if statuses:
+        query = query.filter(YouTubeUpload.status.in_(statuses))
+    uploads = query.order_by(YouTubeUpload.publish_at.asc()).all()
+    session.close()
+    return uploads
+
+
+def update_youtube_upload(upload_id, only_if_status=None, only_if_worker=None, **fields):
+    """Update a row, optionally only while it is still in one of the given statuses and
+    owned by the given worker. Returns whether the row was changed."""
+    session = Session()
+    query = session.query(YouTubeUpload).filter(YouTubeUpload.id == upload_id)
+    if only_if_status:
+        query = query.filter(YouTubeUpload.status.in_(only_if_status))
+    if only_if_worker:
+        query = query.filter(YouTubeUpload.worker_id == only_if_worker)
+    changed = query.update(fields, synchronize_session=False)
+    session.commit()
+    session.close()
+    return bool(changed)
+
+
+def claim_next_youtube_upload(worker_id, stale_after_seconds):
+    """Take ownership of the most urgent queued upload, or of one whose worker died
+    part-way (its heartbeat stopped). Returns the row, or None if there is no work."""
+    now = datetime.utcnow()
+    claimable = or_(
+        YouTubeUpload.status == "queued",
+        and_(YouTubeUpload.status == "uploading",
+             YouTubeUpload.heartbeat_at < now - timedelta(seconds=stale_after_seconds)),
+    )
+    session = Session()
+    try:
+        candidate = (session.query(YouTubeUpload.id).filter(claimable)
+                     .order_by(YouTubeUpload.publish_at.asc()).first())
+        if not candidate:
+            return None
+        # Re-checking the condition in the UPDATE is what stops two workers claiming one row.
+        claimed = (session.query(YouTubeUpload)
+                   .filter(YouTubeUpload.id == candidate[0]).filter(claimable)
+                   .update({"status": "uploading", "worker_id": worker_id,
+                            "heartbeat_at": now, "error_message": None},
+                           synchronize_session=False))
+        session.commit()
+    finally:
+        session.close()
+    return get_youtube_upload(candidate[0]) if claimed else None
+
+
+def delete_youtube_upload(upload_id):
+    """Forget an upload. Does not touch the video on YouTube."""
+    session = Session()
+    session.query(YouTubeUpload).filter(YouTubeUpload.id == upload_id).delete()
+    session.commit()
+    session.close()

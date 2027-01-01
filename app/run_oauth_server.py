@@ -17,4 +17,5 @@ if __name__ == "__main__":
     print(f"OAuth callback server on http://localhost:{OAUTH_SERVER_PORT}")
     print(f"  Facebook: http://localhost:{OAUTH_SERVER_PORT}/facebook/callback")
     print(f"  LinkedIn: http://localhost:{OAUTH_SERVER_PORT}/linkedin/callback")
+    print(f"  YouTube:  http://localhost:{OAUTH_SERVER_PORT}/youtube/callback")
     uvicorn.run("routers.oauth_server:app", host="0.0.0.0", port=OAUTH_SERVER_PORT, reload=False)

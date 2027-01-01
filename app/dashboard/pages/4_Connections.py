@@ -6,7 +6,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 import streamlit as st
 
 from db import connection_status, delete_connection
-from services import facebook_service, linkedin_service, x_service, threads_service
+from services import facebook_service, linkedin_service, x_service, threads_service, youtube_service
 from services.oauth_state import save_state
 from config import OAUTH_SERVER_PORT, LINKEDIN_AUTHOR_MODE, PUBLIC_MEDIA_BASE_URL
 
@@ -22,12 +22,17 @@ st.caption(
 )
 
 
-def render_platform(platform, label, icon, service, build_login_url, setup_hint):
+def render_platform(platform, label, icon, service, build_login_url, setup_hint,
+                    auto_refreshes=False):
     """One card per platform. They differ only in how the login URL is built, so
     everything else - status, disconnect, the not-configured warning - is shared."""
     st.subheader(f"{icon} {label}")
 
     status = connection_status(platform)
+    if auto_refreshes:
+        # The access token is short-lived but renewed on demand, so its expiry says
+        # nothing about whether the connection still works.
+        status = dict(status, expired=False, expires_at=None)
 
     if not service.is_configured():
         st.warning(f"{label} credentials are not set yet.")
@@ -87,6 +92,12 @@ def threads_login_url():
     return threads_service.get_login_url(state)
 
 
+def youtube_login_url():
+    state = youtube_service.generate_state()
+    save_state("youtube", state)
+    return youtube_service.get_login_url(state)
+
+
 st.info(
     f"The OAuth callback server must be running on port {OAUTH_SERVER_PORT} for these "
     "buttons to work. Start it in a second terminal with `python run_oauth_server.py` "
@@ -122,6 +133,15 @@ render_platform(
     "Add THREADS_APP_ID and THREADS_APP_SECRET to .env, then restart Streamlit. Create "
     "the app at developers.facebook.com with the Threads API use case, and add the "
     f"redirect URI http://localhost:{OAUTH_SERVER_PORT}/threads/callback",
+)
+
+render_platform(
+    "youtube", "YouTube", "▶️", youtube_service,
+    youtube_login_url,
+    "Add YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET to .env, then restart Streamlit. In "
+    "Google Cloud, enable the YouTube Data API v3, create a Web application OAuth client, "
+    f"and add the redirect URI http://localhost:{OAUTH_SERVER_PORT}/youtube/callback",
+    auto_refreshes=True,
 )
 
 if not PUBLIC_MEDIA_BASE_URL:
